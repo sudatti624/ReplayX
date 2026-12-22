@@ -278,7 +278,7 @@ public class GuiReplayViewer extends GuiScreen {
         }
     }
 
-    private static final GuiImage DEFAULT_THUMBNAIL = new GuiImage().setTexture(Utils.DEFAULT_THUMBNAIL);
+    private static final GuiImage DEFAULT_THUMBNAIL = new GuiImage().setTexture(Utils.loadDefaultThumbnail());
 
     public static class GuiSelectReplayPopup extends AbstractGuiPopup<GuiSelectReplayPopup> {
         public static GuiSelectReplayPopup openGui(GuiContainer container, File folder) {

@@ -139,7 +139,7 @@ public class GuiYoutubeUpload extends GuiScreen {
         }
     }).setSize(200, 20).setI18nLabel("replaymod.gui.videothumbnail");
 
-    public final GuiImage thumbnail = new GuiImage().setSize(200, 112).setTexture(Utils.DEFAULT_THUMBNAIL);
+    public final GuiImage thumbnail = new GuiImage().setSize(200, 112).setTexture(Utils.loadDefaultThumbnail());
 
     public final GuiButton uploadButton = new GuiButton(this).setSize(98, 20);
 

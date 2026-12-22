@@ -85,17 +85,16 @@ public class Utils {
         return Utils.class.getResourceAsStream(path);
     }
 
-    public static final Image DEFAULT_THUMBNAIL;
-
-    static {
-        Image thumbnail;
+    /**
+     * Returns a new image on each call because textures take ownership of (and eventually close) their image.
+     */
+    public static Image loadDefaultThumbnail() {
         try {
-            thumbnail = Image.read(getResourceAsStream("/default_thumb.png"));
+            return Image.read(getResourceAsStream("/default_thumb.png"));
         } catch (Exception e) {
-            thumbnail = new Image(1, 1);
             e.printStackTrace();
+            return new Image(1, 1);
         }
-        DEFAULT_THUMBNAIL = thumbnail;
     }
 
 
