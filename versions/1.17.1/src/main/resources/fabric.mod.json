@@ -3,15 +3,16 @@
   "id": "replaymod",
   "version": "${version}",
 
-  "name": "Replay Mod",
-  "description": "A Mod which allows you to record, replay and share your Minecraft experience.",
+  "name": "ReplayX",
+  "description": "An unofficial fork of ReplayMod for recording and replaying Minecraft sessions. Modified on 2026-12-22.",
   "authors": [
     "CrushedPixel",
     "johni0702"
   ],
+  "contributors": ["sudatti624"],
   "contact": {
-    "homepage": "https://replaymod.com/",
-    "sources": "https://github.com/ReplayMod/ReplayMod"
+    "homepage": "https://github.com/sudatti624/ReplayX",
+    "sources": "https://github.com/sudatti624/ReplayX"
   },
 
   "license": "GPL-3.0-or-later",

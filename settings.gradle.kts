@@ -90,6 +90,7 @@ val replayModVersions = listOf(
         "26.3",
 )
 
+rootProject.name = "ReplayX"
 rootProject.buildFileName = "root.gradle.kts"
 
 includeBuild("libs/ReplayStudio")
