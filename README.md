@@ -23,7 +23,10 @@ On Windows, use `gradlew.bat`. The distribution JAR is in `versions/1.21.11/buil
 
 ## Credits
 
-ReplayMod was created by CrushedPixel and johni0702 with contributions from the [ReplayMod contributors](https://github.com/ReplayMod/ReplayMod/graphs/contributors). ReplayX is maintained by [sudatti624](https://github.com/sudatti624/ReplayX).
+- Original project: [ReplayMod](https://github.com/ReplayMod/ReplayMod)
+- Original authors: CrushedPixel and johni0702
+- Upstream contributors: [ReplayMod contributors](https://github.com/ReplayMod/ReplayMod/graphs/contributors)
+- ReplayX maintainer: sudatti624
 
 ## License
 
