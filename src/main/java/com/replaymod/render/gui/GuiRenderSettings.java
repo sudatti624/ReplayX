@@ -7,6 +7,8 @@ import com.replaymod.core.ReplayMod;
 import com.replaymod.render.RenderSettings;
 import com.replaymod.render.ReplayModRender;
 import com.replaymod.render.FFmpegWriter;
+import com.replaymod.render.encoder.EncoderProbe;
+import com.replaymod.render.encoder.EncoderSettings;
 import com.replaymod.render.rendering.VideoRenderer;
 import com.replaymod.replay.ReplayHandler;
 import com.replaymod.replaystudio.pathing.path.Timeline;
@@ -43,7 +45,9 @@ import java.nio.file.InvalidPathException;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.text.SimpleDateFormat;
+import java.util.Arrays;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.Map;
 
 import static com.replaymod.core.utils.Utils.error;
@@ -145,6 +149,27 @@ public class GuiRenderSettings extends AbstractGuiPopup<GuiRenderSettings> {
                             frameRateSlider).setLayout(new HorizontalLayout(HorizontalLayout.Alignment.RIGHT).setSpacing(3)),
                     new GuiLabel().setI18nText("replaymod.gui.rendersettings.outputfile"), outputFileButton)
             .setLayout(new GridLayout().setCellsEqualSize(false).setColumns(2).setSpacingX(5).setSpacingY(5));
+
+    public final GuiCheckbox hardwareAcceleration = new GuiCheckbox()
+            .setI18nLabel("replayx.gui.rendersettings.hardware").onClick(this::updateInputs);
+    public final GuiDropdownMenu<EncoderSettings.Encoder> encoderDropdown = new GuiDropdownMenu<EncoderSettings.Encoder>()
+            .setSize(200, 20).setValues(EncoderSettings.Encoder.values()).onSelection(old -> updateInputs());
+    public final GuiDropdownMenu<EncoderSettings.Codec> codecDropdown = new GuiDropdownMenu<EncoderSettings.Codec>()
+            .setSize(200, 20).setValues(EncoderSettings.Codec.values()).onSelection(old -> updateInputs());
+    public final GuiDropdownMenu<EncoderSettings.Quality> qualityDropdown = new GuiDropdownMenu<EncoderSettings.Quality>()
+            .setSize(200, 20).setValues(EncoderSettings.Quality.values()).onSelection(old -> updateInputs());
+    public final GuiDropdownMenu<EncoderSettings.Speed> speedDropdown = new GuiDropdownMenu<EncoderSettings.Speed>()
+            .setSize(200, 20).setValues(EncoderSettings.Speed.values());
+    public final GuiPanel encoderPanel = new GuiPanel()
+            .setLayout(new GridLayout().setCellsEqualSize(false).setColumns(2).setSpacingX(5).setSpacingY(5))
+            .addElements(new GridLayout.Data(0, 0.5),
+                    hardwareAcceleration, encoderDropdown,
+                    new GuiLabel().setI18nText("replayx.gui.rendersettings.codec"), codecDropdown,
+                    new GuiLabel().setI18nText("replayx.gui.rendersettings.quality"), qualityDropdown,
+                    new GuiLabel().setI18nText("replayx.gui.rendersettings.speed"), speedDropdown);
+    /** Which combinations (do not) work on this system. Empty until {@link #probeEncoders()} is done. */
+    private final Map<String, Boolean> encoderAvailability = new HashMap<>();
+    private boolean encodersProbed;
 
     public final GuiCheckbox nametagCheckbox = new GuiCheckbox()
             .setI18nLabel("replaymod.gui.rendersettings.nametags");
@@ -248,6 +273,7 @@ public class GuiRenderSettings extends AbstractGuiPopup<GuiRenderSettings> {
                 GuiExportFailed.tryToRecover(e, newSettings -> {
                     // Update settings with fixed ffmpeg arguments
                     exportArguments.setText(newSettings.getExportArguments());
+                    hardwareAcceleration.setChecked(newSettings.getEncoderSettings().isHardwareAcceleration());
                     // Restart rendering, this will also save the changed ffmpeg arguments
                     renderButton.onClick(click);
                 });
@@ -282,7 +308,13 @@ public class GuiRenderSettings extends AbstractGuiPopup<GuiRenderSettings> {
 
         settingsList.getListPanel().setLayout(new VerticalLayout().setSpacing(10))
                 .addElements(new VerticalLayout.Data(0.5),
-                        new GuiLabel().setI18nText("replaymod.gui.rendersettings.video"), mainPanel, new GuiPanel(),
+                        new GuiLabel().setI18nText("replaymod.gui.rendersettings.video"), mainPanel, new GuiPanel());
+        if (EncoderSettings.SUPPORTED) {
+            settingsList.getListPanel().addElements(new VerticalLayout.Data(0.5),
+                    new GuiLabel().setI18nText("replayx.gui.rendersettings.encoding"), encoderPanel, new GuiPanel());
+        }
+        settingsList.getListPanel()
+                .addElements(new VerticalLayout.Data(0.5),
                         new GuiLabel().setI18nText("replaymod.gui.rendersettings.advanced"), advancedPanel, new GuiPanel(),
                         new GuiLabel().setI18nText("replaymod.gui.rendersettings.commandline"), commandlinePanel);
 
@@ -360,7 +392,9 @@ public class GuiRenderSettings extends AbstractGuiPopup<GuiRenderSettings> {
         }
 
         // Enable/Disable bitrate input field and dropdown
-        if (encodingPresetDropdown.getSelectedValue().hasBitrateSetting()) {
+        updateEncoderInputs();
+        if (encodingPresetDropdown.getSelectedValue().hasBitrateSetting()
+                && (!qualityDropdown.isEnabled() || qualityDropdown.getSelectedValue() == EncoderSettings.Quality.BITRATE)) {
             bitRateField.setEnabled();
             bitRateUnit.setEnabled();
         } else {
@@ -416,6 +450,80 @@ public class GuiRenderSettings extends AbstractGuiPopup<GuiRenderSettings> {
         boolean commandChanged = !exportCommand.getText().isEmpty();
         boolean argsChanged = !encodingPresetDropdown.getSelectedValue().getValue().equals(exportArguments.getText());
         exportReset.setEnabled(commandChanged || argsChanged);
+    }
+
+    private void updateEncoderInputs() {
+        RenderSettings.EncodingPreset preset = encodingPresetDropdown.getSelectedValue();
+        boolean customArguments = !preset.getValue().equals(exportArguments.getText());
+        boolean enabled = preset.hasEncoderSettings() && !customArguments;
+        boolean hardware = enabled && hardwareAcceleration.isChecked();
+        hardwareAcceleration.setEnabled(enabled);
+        encoderDropdown.setEnabled(hardware);
+        codecDropdown.setEnabled(enabled);
+        qualityDropdown.setEnabled(enabled);
+        speedDropdown.setEnabled(enabled);
+
+        if (enabled && !encodersProbed) {
+            probeEncoders();
+        }
+
+        // Only offer those encoders which work
+        EncoderSettings.Codec codec = codecDropdown.getSelectedValue();
+        EncoderSettings.Encoder selected = encoderDropdown.getSelectedValue();
+        EncoderSettings.Encoder[] encoders = Arrays.stream(EncoderSettings.Encoder.values())
+                .filter(it -> it == EncoderSettings.Encoder.AUTO
+                        || encoderAvailability.getOrDefault(availabilityKey(it, codec), true))
+                .toArray(EncoderSettings.Encoder[]::new);
+        if (encoders.length != encoderDropdown.getDropdownEntries().size()) {
+            encoderDropdown.setValues(encoders);
+            encoderDropdown.setSelected(Arrays.asList(encoders).contains(selected) ? selected : EncoderSettings.Encoder.AUTO);
+        }
+
+        GuiTooltip tooltip = null;
+        if (preset.hasEncoderSettings() && customArguments) {
+            tooltip = new GuiTooltip().setI18nText("replayx.gui.rendersettings.encoding.custom_arguments");
+        } else if (hardware) {
+            Boolean available = encoderAvailability.get(availabilityKey(encoderDropdown.getSelectedValue(), codec));
+            if (available == null) {
+                tooltip = new GuiTooltip().setI18nText("replayx.gui.rendersettings.encoder.checking");
+            } else if (!available) {
+                tooltip = new GuiTooltip().setI18nText("replayx.gui.rendersettings.encoder.software");
+            }
+        }
+        hardwareAcceleration.setTooltip(tooltip);
+        encoderDropdown.setTooltip(tooltip);
+        codecDropdown.setTooltip(tooltip);
+    }
+
+    private static String availabilityKey(EncoderSettings.Encoder encoder, EncoderSettings.Codec codec) {
+        return encoder.name() + "/" + codec.name();
+    }
+
+    /**
+     * Finds out in the background which encoders can be used on this system.
+     */
+    private void probeEncoders() {
+        encodersProbed = true;
+        RenderSettings settings = save(false, false);
+        Thread thread = new Thread(() -> {
+            String executable = settings.getExportCommandOrDefault();
+            Map<String, Boolean> result = new HashMap<>();
+            for (EncoderSettings.Codec codec : EncoderSettings.Codec.values()) {
+                boolean any = false;
+                for (EncoderSettings.Encoder encoder : EncoderSettings.Encoder.AUTO.getCandidates()) {
+                    boolean available = EncoderProbe.isAvailable(executable, encoder, codec);
+                    result.put(availabilityKey(encoder, codec), available);
+                    any |= available;
+                }
+                result.put(availabilityKey(EncoderSettings.Encoder.AUTO, codec), any);
+            }
+            ReplayMod.instance.runLater(() -> {
+                encoderAvailability.putAll(result);
+                updateInputs();
+            });
+        }, "replaymod-encoder-probe");
+        thread.setDaemon(true);
+        thread.start();
     }
 
     protected String updateResolution() {
@@ -542,6 +650,12 @@ public class GuiRenderSettings extends AbstractGuiPopup<GuiRenderSettings> {
         depthMap.setChecked(settings.isDepthMap());
         cameraPathExport.setChecked(settings.isCameraPathExport());
         antiAliasingDropdown.setSelected(settings.getAntiAliasing());
+        EncoderSettings encoderSettings = settings.getEncoderSettings();
+        hardwareAcceleration.setChecked(encoderSettings.isHardwareAcceleration());
+        encoderDropdown.setSelected(encoderSettings.getEncoder());
+        codecDropdown.setSelected(encoderSettings.getCodec());
+        qualityDropdown.setSelected(encoderSettings.getQuality());
+        speedDropdown.setSelected(encoderSettings.getSpeed());
         exportCommand.setText(settings.getExportCommand());
         String exportArguments = settings.getExportArguments();
         if (exportArguments == null || settings.getEncodingPreset() == null || invalidEncodingPreset) {
@@ -577,7 +691,14 @@ public class GuiRenderSettings extends AbstractGuiPopup<GuiRenderSettings> {
                 serialize || antiAliasingDropdown.isEnabled() ? antiAliasingDropdown.getSelectedValue() : RenderSettings.AntiAliasing.NONE,
                 exportCommand.getText(),
                 exportArguments.getText(),
-                highPerformance
+                highPerformance,
+                new EncoderSettings(
+                        hardwareAcceleration.isChecked(),
+                        encoderDropdown.getSelectedValue(),
+                        codecDropdown.getSelectedValue(),
+                        qualityDropdown.getSelectedValue(),
+                        speedDropdown.getSelectedValue()
+                )
         );
     }
 

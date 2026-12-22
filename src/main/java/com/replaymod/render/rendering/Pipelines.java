@@ -24,6 +24,7 @@ import com.replaymod.render.processor.ODSToBitmapProcessor;
 import com.replaymod.render.processor.OpenGlToBitmapProcessor;
 import com.replaymod.render.processor.StereoscopicToBitmapProcessor;
 import com.replaymod.render.utils.PixelBufferObject;
+import de.johni0702.minecraft.gui.utils.lwjgl.ReadableDimension;
 
 import java.util.Map;
 
@@ -46,6 +47,15 @@ public class Pipelines {
         throw new UnsupportedOperationException("Unknown method: " + method);
     }
 
+    // Frames are kept in direct memory, the amount of which is limited (by default to the maximum heap size)
+    private static final long MAX_MEMORY_IN_FLIGHT = 512L << 20;
+
+    private static int getMaxFramesInFlight(RenderInfo renderInfo) {
+        ReadableDimension size = renderInfo.getFrameSize();
+        long frameBytes = Math.max(1, size.getWidth() * 4L * size.getHeight());
+        return (int) Math.max(3, Math.min(Integer.MAX_VALUE, MAX_MEMORY_IN_FLIGHT / frameBytes));
+    }
+
     public static Pipeline<OpenGlFrame, BitmapFrame> newDefaultPipeline(RenderInfo renderInfo, FrameConsumer<BitmapFrame> consumer) {
         RenderSettings settings = renderInfo.getRenderSettings();
         WorldRenderer worldRenderer = new EntityRendererHandler(settings, renderInfo);
@@ -55,7 +65,7 @@ public class Pipelines {
         } else {
             capturer = new SimpleOpenGlFrameCapturer(worldRenderer, renderInfo);
         }
-        return new Pipeline<>(worldRenderer, capturer, new OpenGlToBitmapProcessor(), consumer);
+        return new Pipeline<>(worldRenderer, capturer, new OpenGlToBitmapProcessor(), consumer, getMaxFramesInFlight(renderInfo));
     }
 
     public static Pipeline<StereoscopicOpenGlFrame, BitmapFrame> newStereoscopicPipeline(RenderInfo renderInfo, FrameConsumer<BitmapFrame> consumer) {
@@ -67,7 +77,7 @@ public class Pipelines {
         } else {
             capturer = new StereoscopicOpenGlFrameCapturer(worldRenderer, renderInfo);
         }
-        return new Pipeline<>(worldRenderer, capturer, new StereoscopicToBitmapProcessor(), consumer);
+        return new Pipeline<>(worldRenderer, capturer, new StereoscopicToBitmapProcessor(), consumer, getMaxFramesInFlight(renderInfo));
     }
 
     public static Pipeline<CubicOpenGlFrame, BitmapFrame> newCubicPipeline(RenderInfo renderInfo, FrameConsumer<BitmapFrame> consumer) {
@@ -79,7 +89,7 @@ public class Pipelines {
         } else {
             capturer = new CubicOpenGlFrameCapturer(worldRenderer, renderInfo, settings.getVideoWidth() / 4);
         }
-        return new Pipeline<>(worldRenderer, capturer, new CubicToBitmapProcessor(), consumer);
+        return new Pipeline<>(worldRenderer, capturer, new CubicToBitmapProcessor(), consumer, getMaxFramesInFlight(renderInfo));
     }
 
     public static Pipeline<CubicOpenGlFrame, BitmapFrame> newEquirectangularPipeline(RenderInfo renderInfo, FrameConsumer<BitmapFrame> consumer) {
@@ -95,7 +105,7 @@ public class Pipelines {
         } else {
             capturer = new CubicOpenGlFrameCapturer(worldRenderer, renderInfo, processor.getFrameSize());
         }
-        return new Pipeline<>(worldRenderer, capturer, processor, consumer);
+        return new Pipeline<>(worldRenderer, capturer, processor, consumer, getMaxFramesInFlight(renderInfo));
     }
 
     public static Pipeline<ODSOpenGlFrame, BitmapFrame> newODSPipeline(RenderInfo renderInfo, FrameConsumer<BitmapFrame> consumer) {
@@ -113,7 +123,7 @@ public class Pipelines {
         //#else
         //$$ FrameCapturer<ODSOpenGlFrame> capturer = new ODSFrameCapturer(worldRenderer, renderInfo, processor.getFrameSize());
         //#endif
-        return new Pipeline<>(worldRenderer, capturer, processor, consumer);
+        return new Pipeline<>(worldRenderer, capturer, processor, consumer, getMaxFramesInFlight(renderInfo));
     }
 
     public static Pipeline<BitmapFrame, BitmapFrame> newBlendPipeline(RenderInfo renderInfo) {

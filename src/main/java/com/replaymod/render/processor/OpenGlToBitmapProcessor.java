@@ -14,6 +14,10 @@ public class OpenGlToBitmapProcessor extends AbstractFrameProcessor<OpenGlFrame,
 
     @Override
     public BitmapFrame process(OpenGlFrame rawFrame) {
+        if (rawFrame.isTopDown()) {
+            // Already in its final form, no need to copy it
+            return new BitmapFrame(rawFrame.getFrameId(), rawFrame.getSize(), rawFrame.getFormat(), rawFrame.getByteBuffer());
+        }
         ReadableDimension size = rawFrame.getSize();
         int width = size.getWidth();
         int height = size.getHeight();

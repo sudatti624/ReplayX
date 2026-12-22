@@ -2,6 +2,7 @@ package com.replaymod.render.gui;
 
 import com.replaymod.core.utils.Utils;
 import com.replaymod.render.frame.BitmapFrame;
+import com.replaymod.render.frame.PixelFormat;
 import com.replaymod.render.rendering.VideoRenderer;
 import de.johni0702.minecraft.gui.GuiRenderer;
 import de.johni0702.minecraft.gui.RenderInfo;
@@ -31,6 +32,7 @@ import java.nio.ByteBuffer;
 import static de.johni0702.minecraft.gui.versions.MCVer.identifier;
 
 public class GuiVideoRenderer extends GuiScreen implements Tickable {
+    private static final long PREVIEW_INTERVAL_NANOS = 100_000_000;
     private static final Identifier NO_PREVIEW_TEXTURE = identifier("replaymod", "logo.png");
 
     private final VideoRenderer renderer;
@@ -90,7 +92,8 @@ public class GuiVideoRenderer extends GuiScreen implements Tickable {
     }.setI18nLabel("replaymod.gui.rendering.cancel").setSize(150, 20);
 
     private NativeImageBackedTexture previewTexture;
-    private boolean previewTextureDirty;
+    private volatile boolean previewTextureDirty;
+    private long lastPreviewUpdate;
 
     {
         final GuiPanel contentPanel = new GuiPanel(this).setLayout(new CustomLayout<GuiPanel>() {
@@ -236,7 +239,7 @@ public class GuiVideoRenderer extends GuiScreen implements Tickable {
     }
 
     private synchronized void renderPreview(GuiRenderer guiRenderer, ReadableDimension size) {
-        ReadableDimension videoSize = renderer.getFrameSize();
+        ReadableDimension videoSize = renderer.getOutputSize();
         final int videoWidth = videoSize.getWidth();
         final int videoHeight = videoSize.getHeight();
 
@@ -276,41 +279,65 @@ public class GuiVideoRenderer extends GuiScreen implements Tickable {
         guiRenderer.drawTexturedRect(x, y, 0, 0, width, height, videoWidth, videoHeight, videoWidth, videoHeight);
     }
 
-    public void updatePreview(ByteBuffer buffer, ReadableDimension size) {
-        if (previewCheckbox.isChecked() && previewTexture != null) {
-            buffer.mark();
-            synchronized (this) {
-                //#if MC>=11400
-                NativeImage data = previewTexture.getImage();
-                assert data != null;
-                //#else
-                //$$ int[] data = previewTexture.getTextureData();
-                //#endif
-                // Note: Optifine changes the texture data array to be three times as long (for use by shaders),
-                //       we only want to initialize the first third and since we use our frame size, not the array size,
-                //       we're good to go.
-                int width = size.getWidth();
-                for (int y = 0; y < size.getHeight(); y++) {
-                    for (int x = 0; x < width; x++) {
-                        int b = buffer.get() & 0xff;
-                        int g = buffer.get() & 0xff;
-                        int r = buffer.get() & 0xff;
-                        buffer.get(); // alpha
-                        //#if MC>=12102
-                        //$$ int value = 0xff << 24 | r << 16 | g << 8 |  b;
-                        //$$ data.setColorArgb(x, y, value);
-                        //#elseif MC>=11400
-                        int value = 0xff << 24 | b << 16 | g << 8 |  r;
-                        data.setPixelColor(x, y, value); // actually takes ABGR, not RGBA
-                        //#else
-                        //$$ int value = 0xff << 24 | r << 16 | g << 8 |  b;
-                        //$$ data[y * width + x] = value;
-                        //#endif
-                    }
-                }
-                previewTextureDirty = true;
-            }
-            buffer.reset();
+    public void updatePreview(BitmapFrame frame) {
+        if (!previewCheckbox.isChecked() || previewTexture == null) {
+            return;
         }
+        // No point in converting frames which no one will get to see
+        long now = System.nanoTime();
+        if (previewTextureDirty || now - lastPreviewUpdate < PREVIEW_INTERVAL_NANOS) {
+            return;
+        }
+        lastPreviewUpdate = now;
+
+        ByteBuffer buffer = frame.getByteBuffer();
+        boolean nv12 = frame.getFormat() == PixelFormat.NV12;
+        synchronized (this) {
+            //#if MC>=11400
+            NativeImage data = previewTexture.getImage();
+            assert data != null;
+            //#else
+            //$$ int[] data = previewTexture.getTextureData();
+            //#endif
+            // Note: Optifine changes the texture data array to be three times as long (for use by shaders),
+            //       we only want to initialize the first third and since we use our frame size, not the array size,
+            //       we're good to go.
+            int width = frame.getSize().getWidth();
+            int height = frame.getSize().getHeight();
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int r, g, b;
+                    if (nv12) {
+                        int uv = (height + y / 2) * width + (x & ~1);
+                        int luma = 298 * ((buffer.get(y * width + x) & 0xff) - 16) + 128;
+                        int u = (buffer.get(uv) & 0xff) - 128;
+                        int v = (buffer.get(uv + 1) & 0xff) - 128;
+                        r = clamp((luma + 409 * v) >> 8);
+                        g = clamp((luma - 100 * u - 208 * v) >> 8);
+                        b = clamp((luma + 516 * u) >> 8);
+                    } else {
+                        int i = (y * width + x) * 4;
+                        b = buffer.get(i) & 0xff;
+                        g = buffer.get(i + 1) & 0xff;
+                        r = buffer.get(i + 2) & 0xff;
+                    }
+                    //#if MC>=12102
+                    //$$ int value = 0xff << 24 | r << 16 | g << 8 |  b;
+                    //$$ data.setColorArgb(x, y, value);
+                    //#elseif MC>=11400
+                    int value = 0xff << 24 | b << 16 | g << 8 |  r;
+                    data.setPixelColor(x, y, value); // actually takes ABGR, not RGBA
+                    //#else
+                    //$$ int value = 0xff << 24 | r << 16 | g << 8 |  b;
+                    //$$ data[y * width + x] = value;
+                    //#endif
+                }
+            }
+            previewTextureDirty = true;
+        }
+    }
+
+    private static int clamp(int value) {
+        return Math.max(0, Math.min(255, value));
     }
 }

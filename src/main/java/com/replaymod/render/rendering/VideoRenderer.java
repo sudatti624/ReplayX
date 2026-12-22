@@ -17,12 +17,14 @@ import com.replaymod.render.blend.BlendState;
 import com.replaymod.render.capturer.RenderInfo;
 import com.replaymod.render.events.ReplayRenderCallback;
 import com.replaymod.render.frame.BitmapFrame;
+import com.replaymod.render.frame.PixelFormat;
 import com.replaymod.render.gui.GuiRenderingDone;
 import com.replaymod.render.gui.GuiVideoRenderer;
 import com.replaymod.render.hooks.ForceChunkLoadingHook;
 import com.replaymod.render.metadata.MetadataInjector;
 import com.replaymod.render.mixin.WorldRendererAccessor;
 import com.replaymod.render.utils.FlawlessFrames;
+import com.replaymod.render.utils.RenderProfiler;
 import com.replaymod.replay.ReplayHandler;
 import com.replaymod.replaystudio.pathing.path.Keyframe;
 import com.replaymod.replaystudio.pathing.path.Path;
@@ -43,6 +45,10 @@ import net.minecraft.sound.SoundCategory;
 //#else
 import com.replaymod.render.gui.progress.VirtualWindow;
 import org.lwjgl.glfw.GLFW;
+//#endif
+
+//#if MC>=12111 && MC<26.1
+//$$ import com.replaymod.render.capturer.GpuFrameConverter;
 //#endif
 
 //#if MC >= 26.1
@@ -119,12 +125,20 @@ import static org.lwjgl.opengl.GL11.GL_DEPTH_BUFFER_BIT;
 
 public class VideoRenderer implements RenderInfo {
     private static final Identifier SOUND_RENDER_SUCCESS = identifier("replaymod", "render_success");
+    /** How often to redraw the progress screen. Doing so for every single frame is a waste of time. */
+    private static final long GUI_INTERVAL_NANOS =
+            //#if MC>=12111 && MC<26.1
+            //$$ 33_000_000;
+            //#else
+            0;
+            //#endif
     private final MinecraftClient mc = MCVer.getMinecraft();
     private final RenderSettings settings;
     private final ReplayHandler replayHandler;
     private final Timeline timeline;
     private final Pipeline renderingPipeline;
     private final FFmpegWriter ffmpegWriter;
+    private final PixelFormat pixelFormat;
     private final CameraPathExporter cameraPathExporter;
 
     private int fps;
@@ -139,6 +153,7 @@ public class VideoRenderer implements RenderInfo {
     //$$ private GuiOpeningReplay guiOpeningReplay;
     //#endif
 
+    private long lastGuiDraw;
     private int framesDone;
     private int totalFrames;
 
@@ -155,6 +170,7 @@ public class VideoRenderer implements RenderInfo {
         this.replayHandler = replayHandler;
         this.timeline = timeline;
         this.gui = new GuiVideoRenderer(this);
+        this.pixelFormat = choosePixelFormat(settings);
         if (settings.getRenderMethod() == RenderSettings.RenderMethod.BLEND) {
             BlendState.setState(new BlendState(settings.getOutputFile()));
 
@@ -181,7 +197,9 @@ public class VideoRenderer implements RenderInfo {
                             int frameId = bgra.getFrameId();
                             if (lastFrameId < frameId) {
                                 lastFrameId = frameId;
-                                gui.updatePreview(bgra.getByteBuffer(), bgra.getSize());
+                                long profile = RenderProfiler.begin();
+                                gui.updatePreview(bgra);
+                                RenderProfiler.end(RenderProfiler.Stage.PREVIEW, profile);
                             }
                         }
                     }
@@ -209,6 +227,23 @@ public class VideoRenderer implements RenderInfo {
     }
 
     /**
+     * If ffmpeg would convert the video to YUV 4:2:0 anyway, then it is a lot cheaper to do so on the GPU because less than
+     * half as much data needs to be transferred.
+     */
+    private static PixelFormat choosePixelFormat(RenderSettings settings) {
+        //#if MC>=12111 && MC<26.1
+        //$$ if (settings.getRenderMethod() == RenderSettings.RenderMethod.DEFAULT
+        //$$         && settings.getEncodingPreset().isYuv420()
+        //$$         && settings.hasDefaultExportArguments()
+        //$$         && GpuFrameConverter.supportsNv12(settings.getTargetVideoWidth(), settings.getTargetVideoHeight(),
+        //$$                 settings.getAntiAliasing().getFactor())) {
+        //$$     return PixelFormat.NV12;
+        //$$ }
+        //#endif
+        return PixelFormat.BGRA;
+    }
+
+    /**
      * Render this video.
      * @return {@code true} if rendering was successful, {@code false} if the user aborted rendering (or the window was closed)
      */
@@ -216,7 +251,22 @@ public class VideoRenderer implements RenderInfo {
         ReplayRenderCallback.Pre.EVENT.invoker().beforeRendering(this);
 
         setup();
+        RenderProfiler.reset();
 
+        //#if MC>=12111 && MC<26.1
+        //$$ // We draw the progress screen from the same thread, so waiting for the monitor would slow down rendering
+        //$$ mc.getWindow().setVsync(false);
+        //$$ try {
+        //$$     return doRenderVideo();
+        //$$ } finally {
+        //$$     mc.getWindow().setVsync(mc.options.getEnableVsync().getValue());
+        //$$ }
+        //#else
+        return doRenderVideo();
+        //#endif
+    }
+
+    private boolean doRenderVideo() throws Throwable {
         // Because this might take some time to prepare we'll render the GUI at least once to not confuse the user
         drawGui();
 
@@ -257,12 +307,13 @@ public class VideoRenderer implements RenderInfo {
         //#endif
 
         renderingPipeline.run();
+        RenderProfiler.report(framesDone);
 
         if (((MinecraftAccessor) mc).getCrashReporter() != null) {
             throw new CrashException(((MinecraftAccessor) mc).getCrashReporter());
         }
 
-        if (settings.isInjectSphericalMetadata()) {
+        if (settings.isInjectSphericalMetadata() && !hasFailed()) {
             MetadataInjector.injectMetadata(settings.getRenderMethod(), settings.getOutputFile(),
                     settings.getTargetVideoWidth(), settings.getTargetVideoHeight(),
                     settings.getSphericalFovX(), settings.getSphericalFovY());
@@ -286,7 +337,10 @@ public class VideoRenderer implements RenderInfo {
         guiWindow.bind();
         //#endif
 
-        if (!settings.isHighPerformance() || framesDone % fps == 0) {
+        long now = System.nanoTime();
+        if (settings.isHighPerformance() ? framesDone % fps == 0 : framesDone == 0 || now - lastGuiDraw >= GUI_INTERVAL_NANOS) {
+            lastGuiDraw = now;
+            long profile = RenderProfiler.begin();
             while (drawGui() && paused) {
                 try {
                     //noinspection BusyWait
@@ -296,6 +350,7 @@ public class VideoRenderer implements RenderInfo {
                     break;
                 }
             }
+            RenderProfiler.end(RenderProfiler.Stage.GUI, profile);
         }
 
         // Updating the timer will cause the timeline player to update the game state
@@ -353,6 +408,11 @@ public class VideoRenderer implements RenderInfo {
     @Override
     public RenderSettings getRenderSettings() {
         return settings;
+    }
+
+    @Override
+    public PixelFormat getPixelFormat() {
+        return pixelFormat;
     }
 
     private void setup() {
@@ -803,6 +863,13 @@ public class VideoRenderer implements RenderInfo {
     @Override
     public ReadableDimension getFrameSize() {
         return new Dimension(settings.getVideoWidth(), settings.getVideoHeight());
+    }
+
+    /** Size of the frames after they have been processed. */
+    public ReadableDimension getOutputSize() {
+        return pixelFormat == PixelFormat.NV12
+                ? new Dimension(settings.getTargetVideoWidth(), settings.getTargetVideoHeight())
+                : getFrameSize();
     }
 
     public int getTotalFrames() {

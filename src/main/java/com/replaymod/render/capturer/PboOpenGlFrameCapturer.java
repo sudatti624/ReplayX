@@ -1,10 +1,15 @@
 package com.replaymod.render.capturer;
 
+import com.replaymod.render.RenderSettings;
 import com.replaymod.render.frame.OpenGlFrame;
+import com.replaymod.render.frame.PixelFormat;
 import com.replaymod.render.rendering.Channel;
 import com.replaymod.render.rendering.Frame;
 import com.replaymod.render.utils.ByteBufferPool;
 import com.replaymod.render.utils.PixelBufferObject;
+import com.replaymod.render.utils.RenderProfiler;
+import de.johni0702.minecraft.gui.utils.lwjgl.Dimension;
+import de.johni0702.minecraft.gui.utils.lwjgl.ReadableDimension;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL12;
 
@@ -26,12 +31,20 @@ import java.util.Map;
 //$$ import com.mojang.blaze3d.systems.CommandEncoder;
 //$$ import com.mojang.blaze3d.systems.GpuDevice;
 //$$ import com.mojang.blaze3d.systems.RenderSystem;
+//$$ import com.mojang.blaze3d.textures.GpuTexture;
 //#endif
 
 public abstract class PboOpenGlFrameCapturer<F extends Frame, D extends Enum<D> & CaptureData>
         extends OpenGlFrameCapturer<F, D> {
     private final boolean withDepth;
     private final D[] data;
+    private final PixelFormat format;
+    private final ReadableDimension outputSize;
+    private final int colorBytes;
+    //#if MC>=12111 && MC<26.1
+    //$$ private GpuFrameConverter converter;
+    //$$ private boolean converterInitialized;
+    //#endif
     //#if MC>=12105
     //$$ private GpuBuffer pbo, otherPBO;
     //#else
@@ -43,7 +56,16 @@ public abstract class PboOpenGlFrameCapturer<F extends Frame, D extends Enum<D> 
 
         withDepth = renderInfo.getRenderSettings().isDepthMap();
         data = type.getEnumConstants();
-        int bufferSize = framePixels * (4 /* bgra */ + (withDepth ? 4 /* float */ : 0)) * data.length;
+        format = renderInfo.getPixelFormat();
+        if (format == PixelFormat.NV12) {
+            RenderSettings settings = renderInfo.getRenderSettings();
+            outputSize = new Dimension(settings.getTargetVideoWidth(), settings.getTargetVideoHeight());
+            colorBytes = format.getFrameBytes(outputSize.getWidth(), outputSize.getHeight());
+        } else {
+            outputSize = frameSize;
+            colorBytes = framePixels * 4;
+        }
+        int bufferSize = (colorBytes + (withDepth ? framePixels * 4 /* float */ : 0)) * data.length;
         //#if MC>=12106
         //$$ pbo = RenderSystem.getDevice().createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, bufferSize);
         //$$ otherPBO = RenderSystem.getDevice().createBuffer(null, GpuBuffer.USAGE_COPY_DST | GpuBuffer.USAGE_MAP_READ, bufferSize);
@@ -73,9 +95,27 @@ public abstract class PboOpenGlFrameCapturer<F extends Frame, D extends Enum<D> 
         return framesDone >= renderInfo.getTotalFrames() + 2;
     }
 
-    private F readFromPbo(ByteBuffer pboBuffer, int bytesPerPixel, boolean swapRB) {
+    private F readColorFromPbo(ByteBuffer pboBuffer) {
+        //#if MC>=12111 && MC<26.1
+        //$$ if (converter != null) {
+        //$$     return readFromPbo(pboBuffer, colorBytes, outputSize, format, false, data.length == 1);
+        //$$ }
+        //#endif
+        boolean swapRB =
+                //#if MC>=12105
+                //$$ true;
+                //#else
+                false;
+                //#endif
+        return readFromPbo(pboBuffer, colorBytes, outputSize, format, swapRB, false);
+    }
+
+    private F readDepthFromPbo(ByteBuffer pboBuffer) {
+        return readFromPbo(pboBuffer, getFrameWidth() * getFrameHeight() * 4, frameSize, PixelFormat.BGRA, false, false);
+    }
+
+    private F readFromPbo(ByteBuffer pboBuffer, int frameBufferSize, ReadableDimension size, PixelFormat format, boolean swapRB, boolean topDown) {
         OpenGlFrame[] frames = new OpenGlFrame[data.length];
-        int frameBufferSize = getFrameWidth() * getFrameHeight() * bytesPerPixel;
         for (int i = 0; i < frames.length; i++) {
             ByteBuffer frameBuffer = ByteBufferPool.allocate(frameBufferSize);
             pboBuffer.limit(pboBuffer.position() + frameBufferSize);
@@ -94,7 +134,7 @@ public abstract class PboOpenGlFrameCapturer<F extends Frame, D extends Enum<D> 
                 frameBuffer.put(pboBuffer);
             }
             frameBuffer.rewind();
-            frames[i] = new OpenGlFrame(framesDone - 2, frameSize, bytesPerPixel, frameBuffer);
+            frames[i] = new OpenGlFrame(framesDone - 2, size, 4, frameBuffer, format, topDown);
         }
         return create(frames);
     }
@@ -105,6 +145,7 @@ public abstract class PboOpenGlFrameCapturer<F extends Frame, D extends Enum<D> 
 
         if (framesDone > 1) {
             // Read pbo to memory
+            long profile = RenderProfiler.begin();
             //#if MC>=12105
             //#if MC >= 26.2
             //$$ try (GpuBufferSlice.MappedView view = pbo.map(true, false)) {
@@ -114,9 +155,9 @@ public abstract class PboOpenGlFrameCapturer<F extends Frame, D extends Enum<D> 
             //$$ try (GpuBuffer.ReadView view = RenderSystem.getDevice().createCommandEncoder().readBuffer(pbo)) {
             //#endif
             //$$     channels = new HashMap<>();
-            //$$     channels.put(Channel.BRGA, readFromPbo(view.data(), 4, true));
+            //$$     channels.put(Channel.BRGA, readColorFromPbo(view.data()));
             //$$     if (withDepth) {
-            //$$         channels.put(Channel.DEPTH, readFromPbo(view.data(), 4, false));
+            //$$         channels.put(Channel.DEPTH, readDepthFromPbo(view.data()));
             //$$     }
             //$$ }
             //#else
@@ -124,21 +165,26 @@ public abstract class PboOpenGlFrameCapturer<F extends Frame, D extends Enum<D> 
             ByteBuffer pboBuffer = pbo.mapReadOnly();
 
             channels = new HashMap<>();
-            channels.put(Channel.BRGA, readFromPbo(pboBuffer, 4, false));
+            channels.put(Channel.BRGA, readColorFromPbo(pboBuffer));
             if (withDepth) {
-                channels.put(Channel.DEPTH, readFromPbo(pboBuffer, 4, false));
+                channels.put(Channel.DEPTH, readDepthFromPbo(pboBuffer));
             }
 
             pbo.unmap();
             pbo.unbind();
             //#endif
+            RenderProfiler.end(RenderProfiler.Stage.READBACK, profile);
         }
 
         if (framesDone < renderInfo.getTotalFrames()) {
+            long profile = RenderProfiler.begin();
             float partialTicks = renderInfo.updateForNextFrame();
+            RenderProfiler.end(RenderProfiler.Stage.UPDATE, profile);
             // Then fill it again
             for (D data : this.data) {
+                profile = RenderProfiler.begin();
                 renderFrame(framesDone, partialTicks, data);
+                RenderProfiler.end(RenderProfiler.Stage.WORLD, profile);
             }
         } else {
             //#if MC >= 26.2
@@ -154,13 +200,28 @@ public abstract class PboOpenGlFrameCapturer<F extends Frame, D extends Enum<D> 
     @Override
     protected OpenGlFrame captureFrame(int frameId, D captureData) {
         //#if MC>=12105
-        //$$ int offset = captureData.ordinal() * getFrameWidth() * getFrameHeight() * 4;
+        //$$ long profile = RenderProfiler.begin();
+        //$$ int offset = captureData.ordinal() * colorBytes;
+        //$$ GpuTexture colorTexture = frameBuffer().getColorAttachment();
+        //#if MC>=12111 && MC<26.1
+        //$$ if (!converterInitialized) {
+        //$$     converterInitialized = true;
+        //$$     // Only flip if there is a single image per frame, otherwise the processor needs to assemble them anyway
+        //$$     converter = format == PixelFormat.NV12
+        //$$             ? GpuFrameConverter.createNv12(outputSize.getWidth(), outputSize.getHeight(), getFrameHeight() / outputSize.getHeight())
+        //$$             : GpuFrameConverter.createBgra(getFrameWidth(), getFrameHeight(), data.length == 1);
+        //$$ }
+        //$$ if (converter != null) {
+        //$$     colorTexture = converter.convert(frameBuffer().getColorAttachmentView());
+        //$$ }
+        //#endif
         //$$ CommandEncoder cmd = RenderSystem.getDevice().createCommandEncoder();
-        //$$ cmd.copyTextureToBuffer(frameBuffer().getColorAttachment(), pbo, offset, () -> {}, 0);
+        //$$ cmd.copyTextureToBuffer(colorTexture, pbo, offset, () -> {}, 0);
         //$$ if (withDepth) {
-        //$$     offset += data.length * getFrameWidth() * getFrameHeight() * 4;
+        //$$     offset = data.length * colorBytes + captureData.ordinal() * getFrameWidth() * getFrameHeight() * 4;
         //$$     cmd.copyTextureToBuffer(frameBuffer().getDepthAttachment(), pbo, offset, () -> {}, 0);
         //$$ }
+        //$$ RenderProfiler.end(RenderProfiler.Stage.CONVERT, profile);
         //#else
         pbo.bind();
 
@@ -183,5 +244,11 @@ public abstract class PboOpenGlFrameCapturer<F extends Frame, D extends Enum<D> 
         super.close();
         pbo.close();
         otherPBO.close();
+        //#if MC>=12111 && MC<26.1
+        //$$ if (converter != null) {
+        //$$     converter.close();
+        //$$     converter = null;
+        //$$ }
+        //#endif
     }
 }

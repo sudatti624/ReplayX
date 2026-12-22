@@ -4,6 +4,8 @@ import com.google.gson.annotations.JsonAdapter;
 import com.google.gson.annotations.SerializedName;
 import com.replaymod.core.utils.FileTypeAdapter;
 import com.replaymod.core.versions.MCVer;
+import com.replaymod.render.encoder.EncoderSettings;
+import com.replaymod.render.frame.PixelFormat;
 import de.johni0702.minecraft.gui.utils.lwjgl.Color;
 import de.johni0702.minecraft.gui.utils.lwjgl.ReadableColor;
 import net.minecraft.client.resource.language.I18n;
@@ -84,7 +86,32 @@ public class RenderSettings {
         }
 
         public String getValue() {
-            return "-y -f rawvideo -pix_fmt bgra -s %WIDTH%x%HEIGHT% -r %FPS% -i - %FILTERS%" + preset;
+            return getInputArguments(PixelFormat.BGRA) + preset;
+        }
+
+        /**
+         * Same as {@link #getValue()} but for frames in the given format.
+         */
+        public String getValue(PixelFormat inputFormat) {
+            return getInputArguments(inputFormat) + preset;
+        }
+
+        /**
+         * Same as {@link #getValue(PixelFormat)} but with custom arguments for the video codec.
+         */
+        public String getValue(PixelFormat inputFormat, String codecArguments) {
+            return getInputArguments(inputFormat) + "-an " + codecArguments + " \"%FILENAME%\"";
+        }
+
+        private static String getInputArguments(PixelFormat format) {
+            return "-y -f rawvideo -pix_fmt " + format.getFFmpegName() + " -s %WIDTH%x%HEIGHT% -r %FPS% -i - %FILTERS%";
+        }
+
+        /**
+         * Whether {@link EncoderSettings} apply to this preset.
+         */
+        public boolean hasEncoderSettings() {
+            return EncoderSettings.SUPPORTED && this == MP4_CUSTOM;
         }
 
         public String getFileExtension() {
@@ -168,6 +195,8 @@ public class RenderSettings {
 
     private final boolean highPerformance;
 
+    private final EncoderSettings encoderSettings;
+
     public RenderSettings() {
         this(
                 RenderSettings.RenderMethod.DEFAULT,
@@ -191,7 +220,8 @@ public class RenderSettings {
                 RenderSettings.AntiAliasing.NONE,
                 "",
                 RenderSettings.EncodingPreset.MP4_CUSTOM.getValue(),
-                false
+                false,
+                new EncoderSettings()
         );
     }
 
@@ -217,7 +247,8 @@ public class RenderSettings {
             AntiAliasing antiAliasing,
             String exportCommand,
             String exportArguments,
-            boolean highPerformance
+            boolean highPerformance,
+            EncoderSettings encoderSettings
     ) {
         this.renderMethod = renderMethod;
         this.encodingPreset = encodingPreset;
@@ -241,9 +272,22 @@ public class RenderSettings {
         this.exportCommand = exportCommand;
         this.exportArguments = exportArguments;
         this.highPerformance = highPerformance;
+        this.encoderSettings = encoderSettings;
     }
 
     public RenderSettings withEncodingPreset(EncodingPreset encodingPreset) {
+        return with(encodingPreset, exportArguments, encoderSettings);
+    }
+
+    public RenderSettings withExportArguments(String exportArguments) {
+        return with(encodingPreset, exportArguments, encoderSettings);
+    }
+
+    public RenderSettings withEncoderSettings(EncoderSettings encoderSettings) {
+        return with(encodingPreset, exportArguments, encoderSettings);
+    }
+
+    private RenderSettings with(EncodingPreset encodingPreset, String exportArguments, EncoderSettings encoderSettings) {
         return new RenderSettings(
                 renderMethod,
                 encodingPreset,
@@ -266,7 +310,8 @@ public class RenderSettings {
                 antiAliasing,
                 exportCommand,
                 exportArguments,
-                highPerformance
+                highPerformance,
+                encoderSettings
         );
     }
 
@@ -465,8 +510,19 @@ public class RenderSettings {
         return exportArguments;
     }
 
+    /**
+     * Whether the user has not customized the arguments, so we are free to choose better ones.
+     */
+    public boolean hasDefaultExportArguments() {
+        return encodingPreset.getValue().equals(exportArguments);
+    }
+
     public boolean isHighPerformance() {
         return highPerformance;
+    }
+
+    public EncoderSettings getEncoderSettings() {
+        return encoderSettings == null ? new EncoderSettings() : encoderSettings;
     }
 
     @Override
@@ -495,6 +551,7 @@ public class RenderSettings {
                 ", exportArgumentsPreBgra='" + exportArgumentsPreBgra + '\'' +
                 ", exportArguments='" + exportArguments + '\'' +
                 ", highPerformance=" + highPerformance +
+                ", encoderSettings=" + encoderSettings +
                 '}';
     }
 }

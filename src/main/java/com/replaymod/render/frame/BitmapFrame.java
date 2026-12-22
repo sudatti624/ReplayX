@@ -11,6 +11,7 @@ public class BitmapFrame implements Frame {
     private final ReadableDimension size;
     private final int bytesPerPixel;
     private final ByteBuffer byteBuffer;
+    private final PixelFormat format;
 
     public BitmapFrame(int frameId, ReadableDimension size, int bytesPerPixel, ByteBuffer byteBuffer) {
         Validate.isTrue(size.getWidth() * size.getHeight() * bytesPerPixel == byteBuffer.remaining(),
@@ -20,6 +21,18 @@ public class BitmapFrame implements Frame {
         this.size = size;
         this.bytesPerPixel = bytesPerPixel;
         this.byteBuffer = byteBuffer;
+        this.format = PixelFormat.BGRA;
+    }
+
+    public BitmapFrame(int frameId, ReadableDimension size, PixelFormat format, ByteBuffer byteBuffer) {
+        int expected = format.getFrameBytes(size.getWidth(), size.getHeight());
+        Validate.isTrue(expected == byteBuffer.remaining(), "Buffer size is %d (cap: %d) but should be %d",
+                byteBuffer.remaining(), byteBuffer.capacity(), expected);
+        this.frameId = frameId;
+        this.size = size;
+        this.bytesPerPixel = 4;
+        this.byteBuffer = byteBuffer;
+        this.format = format;
     }
 
     public int getFrameId() {
@@ -36,5 +49,9 @@ public class BitmapFrame implements Frame {
 
     public ByteBuffer getByteBuffer() {
         return this.byteBuffer;
+    }
+
+    public PixelFormat getFormat() {
+        return format;
     }
 }
